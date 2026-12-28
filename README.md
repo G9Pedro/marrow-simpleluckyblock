@@ -26,7 +26,7 @@ In the Marrow launcher, or `marrow add simpleluckyblock`.
 
 Its in-game test, [`tests/e2e/simpleluckyblock.json`](./tests/e2e/simpleluckyblock.json), passes in the real Minecraft 26.4.1.
 
-Tested in `SimHost`, `check --strict-wiring`, `pack`, a full compile and a short fuzz. Tried in a running 26.4.1 game on Windows: placing and breaking lucky blocks, the generation feature (through `/place feature`) and the look.
+Tested in `SimHost`, `check --strict-wiring`, `pack`, a full compile and a short fuzz. Tried in a running 26.4.1 game on Windows: placing and breaking lucky blocks, the generation feature (through `/place feature`) and the look. Generation in new chunks and each single outcome were not checked in the game.
 
 ## Better than the original
 
