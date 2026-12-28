@@ -1,0 +1,325 @@
+namespace simpleluckyblock
+
+// The block, its creative tab, and what it can do when a player breaks it.
+
+/// Namespace of the content, which is upstream's mod id.
+pub const NS: str = "simple_lucky_block"
+
+/// Full id of the block and its item.
+pub const LUCKY: str = "simple_lucky_block:lucky_block"
+
+/// Registers the block with upstream's strength and sound, its item and its own creative tab.
+pub fn register_content(mut pack: content.ContentPackBuilder) {
+    let tab: content.CreativeTabDef = content.CreativeTabDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,
+        icon_item_id: content.CREATIVE_TAB_ICON_NONE, sort_order: 0u16, flags: 0u16
+    }
+    pack.add_creative_tab_with_icon(NS, "simple_lucky_block", "itemGroup.simple_lucky_block.simple_lucky_block", tab,
+        NS, "lucky_block")
+    let def: content.BlockDef = content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, hardness: 0.2f32, blast_res: 0.2f32, light_level: 0u8,
+        min_tool_tier: content.TOOL_TIER_HAND, tool_kind_mask: 0u16, render_layer: content.RENDER_SOLID,
+        flags: content.BLK_OPAQUE, state_bits: 0u16, model_id: 0u32, loot_table_id: 0u32, map_color: 0u32
+    }
+    pack.add_block_spec(NS, "lucky_block", def.sound(content.BlockSound.Grass))
+    let ex: content.BlockExtras = content.block_extras_default()
+    ex.push_reaction = content.PUSH_PULL
+    let _: bool = pack.set_block_extras(NS, "lucky_block", ex)
+    let item: content.ItemDef = content.ItemDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, max_stack: 64u16, durability: 0u32,
+        rarity: content.RARITY_COMMON, category: content.ITEM_BLOCK_ITEM, attack_dmg: 0.0f32,
+        attack_speed: 0.0f32, mining_speed: 1.0f32, harvest_tier: 0u8, enchantability: 0u16,
+        armor_slot: content.ARMOR_NONE, armor_pts: 0.0f32, toughness: 0.0f32, knockback_res: 0.0f32,
+        energy_cap: 0u64, nutrition: 0u16, saturation: 0.0f32, flags: 0u32, block_id: 0u32, model_id: 0u32,
+        tab_id: 0u32
+    }
+    pack.add_item_in_tab(NS, "lucky_block", item, NS, "simple_lucky_block")
+}
+
+/// A small random number maker (splitmix64), seeded once per broken block.
+pub struct Rng {
+    /// Current state.
+    pub state: u64
+}
+
+/// A number from `0` up to but not including `n`.
+pub fn next(mut r: Rng, n: u32) -> u32 {
+    r.state = r.state.wrapping_add(0x9E37_79B9_7F4A_7C15u64)
+    let z: u64 = r.state
+    z = (z ^ (z >> 30u64)).wrapping_mul(0xBF58_476D_1CE4_E5B9u64)
+    z = (z ^ (z >> 27u64)).wrapping_mul(0x94D0_49BB_1331_11EBu64)
+    ((z ^ (z >> 31u64)) % n.to_u64()).to_u32()
+}
+
+/// One stack that drops.
+@derive(Copy)
+pub struct Drop {
+    /// Hash of the item id.
+    pub item: u64
+    /// Number of items.
+    pub count: u32
+}
+
+/// What else happens besides the drops.
+@derive(Copy, Eq)
+pub enum Extra {
+    /// Nothing else.
+    None
+    /// An explosion of power 2.5.
+    Explosion
+    /// A diamond block that falls from above.
+    FallingDiamond
+    /// A gold block that falls from above.
+    FallingGold
+    /// An emerald block that falls from above.
+    FallingEmerald
+    /// An iron block that falls from above.
+    FallingIron
+    /// Twenty experience orbs.
+    Shower
+    /// A clock named Lucky Clock.
+    Clock
+}
+
+/// Upstream's three kinds of luck.
+@derive(Copy, Eq)
+pub enum Luck {
+    /// 20 in 100.
+    Bad
+    /// 65 in 100.
+    Normal
+    /// 15 in 100.
+    Great
+}
+
+/// The result of one broken block.
+pub struct Outcome {
+    /// Kind of luck.
+    pub luck: Luck
+    /// Which of the outcomes of that kind.
+    pub pick: u32
+    /// Stacks that drop.
+    pub drops: Vec<Drop>
+    /// Enchanted books that drop, each with its own enchantment.
+    pub books: u32
+    /// What else happens.
+    pub extra: Extra
+}
+
+/// Number of outcomes of each kind.
+pub const BAD_PICKS: u32 = 5u32
+/// Number of normal outcomes.
+pub const NORMAL_PICKS: u32 = 25u32
+/// Number of great outcomes.
+pub const GREAT_PICKS: u32 = 13u32
+
+/// The kind of luck for a roll from 0 to 99.
+pub fn luck_of(chance: u32) -> Luck {
+    if chance < 20u32 { .Bad } else if chance < 85u32 { .Normal } else { .Great }
+}
+
+priv fn add(mut o: Outcome, item: str, count: u32) {
+    o.drops.push(Drop { item: content.id_hash_full(item), count: count })
+}
+
+/// A number of items from `low` up to `low + span - 1`.
+priv fn ranged(mut o: Outcome, mut r: Rng, item: str, low: u32, span: u32) {
+    let n: u32 = low + next(mut r, span)
+    add(mut o, item, n)
+}
+
+priv fn each(mut o: Outcome, items: [str]) {
+    for i in 0u64..items.len() {
+        add(mut o, items[i], 1u32)
+    }
+}
+
+/// `times` single items, each picked again from `items`.
+priv fn repeat(mut o: Outcome, mut r: Rng, items: [str], times: u32) {
+    for _ in 0u32..times {
+        let at: u32 = next(mut r, items.len().to_u32())
+        add(mut o, items[at.to_u64()], 1u32)
+    }
+}
+
+priv fn dyes() -> [str; 16] {
+    [
+        "minecraft:white_dye", "minecraft:orange_dye", "minecraft:magenta_dye", "minecraft:light_blue_dye",
+        "minecraft:yellow_dye", "minecraft:lime_dye", "minecraft:pink_dye", "minecraft:gray_dye",
+        "minecraft:light_gray_dye", "minecraft:cyan_dye", "minecraft:purple_dye", "minecraft:blue_dye",
+        "minecraft:brown_dye", "minecraft:green_dye", "minecraft:red_dye", "minecraft:black_dye"
+    ]
+}
+
+priv fn bad(mut o: Outcome, mut r: Rng) {
+    if o.pick == 0u32 {
+        ranged(mut o, mut r, "minecraft:dirt", 1u32, 5u32)
+    } else if o.pick == 1u32 {
+        o.extra = .Explosion
+    } else if o.pick == 2u32 {
+        ranged(mut o, mut r, "minecraft:rotten_flesh", 3u32, 8u32)
+        ranged(mut o, mut r, "minecraft:spider_eye", 1u32, 3u32)
+        ranged(mut o, mut r, "minecraft:poisonous_potato", 2u32, 4u32)
+    } else if o.pick == 3u32 {
+        ranged(mut o, mut r, "minecraft:gravel", 5u32, 10u32)
+        ranged(mut o, mut r, "minecraft:cobblestone", 4u32, 8u32)
+        ranged(mut o, mut r, "minecraft:sand", 3u32, 6u32)
+    } else {
+        ranged(mut o, mut r, "minecraft:stick", 10u32, 15u32)
+        ranged(mut o, mut r, "minecraft:dead_bush", 2u32, 5u32)
+        ranged(mut o, mut r, "minecraft:flint", 4u32, 8u32)
+    }
+}
+
+priv fn normal(mut o: Outcome, mut r: Rng) {
+    let p: u32 = o.pick
+    if p == 0u32 {
+        each(mut o, ["minecraft:wooden_sword", "minecraft:wooden_pickaxe", "minecraft:wooden_axe",
+            "minecraft:wooden_shovel", "minecraft:wooden_hoe"])
+    } else if p == 1u32 {
+        each(mut o, ["minecraft:stone_sword", "minecraft:stone_pickaxe", "minecraft:stone_axe",
+            "minecraft:stone_shovel", "minecraft:stone_hoe"])
+    } else if p == 2u32 {
+        each(mut o, ["minecraft:golden_sword", "minecraft:golden_pickaxe", "minecraft:golden_axe",
+            "minecraft:golden_shovel", "minecraft:golden_hoe"])
+    } else if p == 3u32 {
+        each(mut o, ["minecraft:leather_helmet", "minecraft:leather_chestplate", "minecraft:leather_leggings",
+            "minecraft:leather_boots"])
+    } else if p == 4u32 {
+        each(mut o, ["minecraft:golden_helmet", "minecraft:golden_chestplate", "minecraft:golden_leggings",
+            "minecraft:golden_boots"])
+    } else if p == 5u32 {
+        let n: u32 = 2u32 + next(mut r, 2u32)
+        repeat(mut o, mut r, ["minecraft:iron_helmet", "minecraft:iron_chestplate", "minecraft:iron_leggings",
+            "minecraft:iron_boots"], n)
+    } else if p == 6u32 {
+        ranged(mut o, mut r, "minecraft:sponge", 1u32, 3u32)
+    } else if p == 7u32 {
+        add(mut o, "minecraft:ender_chest", 2u32)
+    } else if p == 8u32 {
+        ranged(mut o, mut r, "minecraft:ender_pearl", 2u32, 3u32)
+        ranged(mut o, mut r, "minecraft:ender_eye", 1u32, 2u32)
+    } else if p == 9u32 {
+        o.extra = .Clock
+    } else if p == 10u32 {
+        each(mut o, ["minecraft:lava_bucket", "minecraft:water_bucket", "minecraft:milk_bucket"])
+    } else if p == 11u32 {
+        each(mut o, dyes())
+    } else if p == 12u32 {
+        ranged(mut o, mut r, "minecraft:pumpkin", 3u32, 5u32)
+        ranged(mut o, mut r, "minecraft:jack_o_lantern", 2u32, 3u32)
+    } else if p == 13u32 {
+        ranged(mut o, mut r, "minecraft:tnt", 2u32, 4u32)
+    } else if p == 14u32 {
+        ranged(mut o, mut r, "minecraft:saddle", 1u32, 2u32)
+    } else if p == 15u32 {
+        ranged(mut o, mut r, "minecraft:bread", 4u32, 8u32)
+        ranged(mut o, mut r, "minecraft:apple", 3u32, 6u32)
+        ranged(mut o, mut r, "minecraft:golden_carrot", 2u32, 4u32)
+    } else if p == 16u32 {
+        ranged(mut o, mut r, "minecraft:redstone", 10u32, 20u32)
+        ranged(mut o, mut r, "minecraft:redstone_torch", 4u32, 8u32)
+        ranged(mut o, mut r, "minecraft:repeater", 2u32, 4u32)
+    } else if p == 17u32 {
+        o.extra = .FallingDiamond
+    } else if p == 18u32 {
+        o.extra = .FallingGold
+    } else if p == 19u32 {
+        o.extra = .FallingEmerald
+    } else if p == 20u32 {
+        o.extra = .FallingIron
+    } else if p == 21u32 {
+        ranged(mut o, mut r, "minecraft:cod", 3u32, 5u32)
+        ranged(mut o, mut r, "minecraft:salmon", 2u32, 4u32)
+        add(mut o, "minecraft:fishing_rod", 1u32)
+    } else if p == 22u32 {
+        ranged(mut o, mut r, "minecraft:beef", 3u32, 6u32)
+        ranged(mut o, mut r, "minecraft:porkchop", 2u32, 5u32)
+        ranged(mut o, mut r, "minecraft:chicken", 3u32, 4u32)
+    } else if p == 23u32 {
+        ranged(mut o, mut r, "minecraft:book", 5u32, 8u32)
+        ranged(mut o, mut r, "minecraft:bookshelf", 2u32, 4u32)
+    } else {
+        repeat(mut o, mut r, ["minecraft:sheep_spawn_egg", "minecraft:horse_spawn_egg", "minecraft:llama_spawn_egg",
+            "minecraft:wolf_spawn_egg", "minecraft:rabbit_spawn_egg", "minecraft:cat_spawn_egg"], 1u32)
+    }
+}
+
+priv fn great(mut o: Outcome, mut r: Rng) {
+    let p: u32 = o.pick
+    if p == 0u32 {
+        each(mut o, ["minecraft:diamond_helmet", "minecraft:diamond_chestplate", "minecraft:diamond_leggings",
+            "minecraft:diamond_boots"])
+        o.books = 2u32 + next(mut r, 3u32)
+    } else if p == 1u32 {
+        each(mut o, ["minecraft:leather_horse_armor", "minecraft:iron_horse_armor", "minecraft:golden_horse_armor",
+            "minecraft:diamond_horse_armor"])
+    } else if p == 2u32 {
+        let n: u32 = 1u32 + next(mut r, 2u32)
+        repeat(mut o, mut r, ["minecraft:diamond_sword", "minecraft:diamond_pickaxe", "minecraft:diamond_axe",
+            "minecraft:diamond_shovel", "minecraft:diamond_hoe"], n)
+    } else if p == 3u32 {
+        let n: u32 = 2u32 + next(mut r, 2u32)
+        repeat(mut o, mut r, ["minecraft:chainmail_helmet", "minecraft:chainmail_chestplate",
+            "minecraft:chainmail_leggings", "minecraft:chainmail_boots"], n)
+    } else if p == 4u32 {
+        let n: u32 = 1u32 + next(mut r, 2u32)
+        repeat(mut o, mut r, ["minecraft:diamond_helmet", "minecraft:diamond_chestplate",
+            "minecraft:diamond_leggings", "minecraft:diamond_boots"], n)
+    } else if p == 5u32 {
+        ranged(mut o, mut r, "minecraft:end_portal_frame", 2u32, 5u32)
+    } else if p == 6u32 {
+        add(mut o, "minecraft:diamond_pickaxe", 1u32)
+        add(mut o, "minecraft:diamond_sword", 1u32)
+        o.books = 1u32 + next(mut r, 2u32)
+    } else if p == 7u32 {
+        ranged(mut o, mut r, "minecraft:chicken_spawn_egg", 3u32, 5u32)
+        ranged(mut o, mut r, "minecraft:diamond", 2u32, 4u32)
+        ranged(mut o, mut r, "minecraft:egg", 5u32, 8u32)
+    } else if p == 8u32 {
+        add(mut o, "minecraft:chest", 1u32)
+        ranged(mut o, mut r, "minecraft:iron_nugget", 8u32, 16u32)
+        ranged(mut o, mut r, "minecraft:gold_ingot", 3u32, 6u32)
+        ranged(mut o, mut r, "minecraft:diamond", 2u32, 4u32)
+        ranged(mut o, mut r, "minecraft:emerald", 1u32, 3u32)
+        ranged(mut o, mut r, LUCKY, 1u32, 3u32)
+        ranged(mut o, mut r, "minecraft:golden_apple", 1u32, 3u32)
+        add(mut o, "minecraft:enchanted_golden_apple", 1u32)
+        repeat(mut o, mut r, dyes(), 5u32)
+    } else if p == 9u32 {
+        ranged(mut o, mut r, LUCKY, 3u32, 5u32)
+        add(mut o, "minecraft:diamond", 10u32)
+        add(mut o, "minecraft:gold_block", 3u32)
+        add(mut o, "minecraft:iron_ingot", 20u32)
+        add(mut o, "minecraft:emerald", 18u32)
+        add(mut o, "minecraft:chest", 1u32)
+    } else if p == 10u32 {
+        repeat(mut o, mut r, ["minecraft:nether_star", "minecraft:beacon", "minecraft:dragon_egg"], 1u32)
+    } else if p == 11u32 {
+        add(mut o, "minecraft:enchanting_table", 1u32)
+        ranged(mut o, mut r, "minecraft:bookshelf", 4u32, 8u32)
+        ranged(mut o, mut r, "minecraft:lapis_lazuli", 8u32, 16u32)
+    } else {
+        o.extra = .Shower
+        ranged(mut o, mut r, "minecraft:experience_bottle", 10u32, 15u32)
+    }
+}
+
+/// What the block does for outcome `pick` of `luck`.
+pub fn outcome(luck: Luck, pick: u32, mut r: Rng) -> Outcome {
+    let o: Outcome = Outcome { luck: luck, pick: pick, drops: Vec.new<Drop>(), books: 0u32, extra: .None }
+    match luck {
+        .Bad => bad(mut o, mut r),
+        .Normal => normal(mut o, mut r),
+        .Great => great(mut o, mut r),
+    }
+    o
+}
+
+/// Rolls as upstream does: first the kind of luck, then one of its outcomes, all equally likely.
+pub fn roll(mut r: Rng) -> Outcome {
+    let luck: Luck = luck_of(next(mut r, 100u32))
+    let picks: u32 = match luck { .Bad => BAD_PICKS, .Normal => NORMAL_PICKS, .Great => GREAT_PICKS }
+    let pick: u32 = next(mut r, picks)
+    outcome(luck, pick, mut r)
+}

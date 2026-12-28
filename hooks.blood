@@ -1,0 +1,132 @@
+namespace simpleluckyblock
+
+// Server side: a player broke a lucky block. Nothing runs at any other time.
+
+priv const EXPLOSION_POWER: f32 = 2.5f32
+priv const PICKUP_DELAY: i32 = 10i32
+/// The enchantments a dropped book can have: those of the enchanting table.
+priv const BOOK_LEVEL: i32 = 30i32
+
+priv fn h(name: str) -> u64 { content.id_hash_full(name) }
+
+priv fn at(ev: marrow.BlockBreakCommittedEvent, dy: f64) -> marrow.Vec3d {
+    marrow.Vec3d { x: ev.x.to_f64() + 0.5f64, y: ev.y.to_f64() + dy, z: ev.z.to_f64() + 0.5f64 }
+}
+
+/// From `-1` to `1`.
+priv fn spread(mut r: Rng) -> f64 { next(mut r, 2001u32).to_f64() / 1000.0f64 - 1.0f64 }
+
+/// Drops a stack as Minecraft drops the loot of a block.
+priv fn pop(ev: marrow.BlockBreakCommittedEvent, mut r: Rng, stack: marrow.StackHandle) needs { marrow.WorldWrite } {
+    let pos: marrow.Vec3d = marrow.Vec3d {
+        x: ev.x.to_f64() + 0.5f64 + spread(mut r) * 0.25f64
+        y: ev.y.to_f64() + 0.375f64 + spread(mut r) * 0.25f64
+        z: ev.z.to_f64() + 0.5f64 + spread(mut r) * 0.25f64
+    }
+    let vel: marrow.Vec3d = marrow.Vec3d { x: spread(mut r) * 0.1f64, y: 0.2f64, z: spread(mut r) * 0.1f64 }
+    let _: bool = marrow.WorldWrite.drop_item_ex(ev.dim, pos, vel, stack, PICKUP_DELAY)
+}
+
+priv fn stack_of(item: u64, count: u32, meta: u32) -> marrow.StackHandle {
+    marrow.StackHandle { key: resource.key_from_bits(item), amount: count.to_i64(), aux_val: meta.to_u64() }
+}
+
+priv fn sound(ev: marrow.BlockBreakCommittedEvent, name: str, pitch: f32) needs { marrow.WorldWrite } {
+    let flags: u16 = marrow.encode_client_sound_flags(marrow.SOUND_SOURCE_BLOCKS, false) ?? 0u16
+    marrow.WorldWrite.play_sound(h(name), 0u64, ev.dim, at(ev, 0.5f64), 1.0f32, pitch, flags)
+}
+
+priv fn particles(ev: marrow.BlockBreakCommittedEvent, name: str, dy: f64, delta: f64, speed: f32, count: u32)
+    needs { marrow.WorldWrite } {
+    let _: bool = marrow.WorldWrite.spawn_particle(ev.dim, h(name), at(ev, dy),
+        marrow.Vec3d { x: delta, y: delta, z: delta }, speed, count, 0u64, 0u32)
+}
+
+/// How far above the broken block a falling block starts: upstream's 3, or the highest free cell
+/// below that. Upstream removes whatever is 3 above, so it can delete a chest or bedrock.
+pub fn fall_from(dim: i32, x: i32, y: i32, z: i32) -> i32 needs { marrow.WorldRead } {
+    let free: i32 = 0i32
+    for dy in 1i32..4i32 {
+        if marrow.WorldRead.get_block(dim, x, y + dy, z) == 0u32 { free = dy }
+    }
+    free
+}
+
+/// The data of a falling block. Minecraft 26.4.1 names the block in `id`; with another key it is sand.
+pub fn falling_data(block: str) -> str {
+    "{BlockState:{id:\"$block\"},Time:1}"
+}
+
+priv fn falling(ev: marrow.BlockBreakCommittedEvent, block: str, particle: str)
+    needs { marrow.WorldRead, marrow.WorldWrite } {
+    let dy: i32 = fall_from(ev.dim, ev.x, ev.y, ev.z)
+    let _: ai.EntityId = marrow.WorldWrite.spawn_entity_nbt(ev.dim, at(ev, dy.to_f64()), h("minecraft:falling_block"),
+        falling_data(block))
+    particles(ev, particle, 1.0f64, 0.5f64, 0.1f32, 20u32)
+}
+
+priv fn shower(ev: marrow.BlockBreakCommittedEvent, mut r: Rng) needs { marrow.WorldWrite } {
+    for _ in 0u32..20u32 {
+        let pos: marrow.Vec3d = marrow.Vec3d {
+            x: ev.x.to_f64() + 0.5f64 + spread(mut r)
+            y: ev.y.to_f64() + 2.0f64 + (spread(mut r) + 1.0f64) * 1.5f64
+            z: ev.z.to_f64() + 0.5f64 + spread(mut r)
+        }
+        let _: bool = marrow.WorldWrite.spawn_xp_orb(ev.dim, pos, (5u32 + next(mut r, 10u32)).to_i32())
+    }
+    particles(ev, "minecraft:enchant", 2.0f64, 2.0f64, 0.3f32, 100u32)
+}
+
+/// Makes an outcome happen at the broken block.
+pub fn apply(ev: marrow.BlockBreakCommittedEvent, o: Outcome, mut r: Rng) needs { marrow.WorldRead, marrow.WorldWrite } {
+    match o.luck {
+        .Bad => sound(ev, "minecraft:entity.villager.no", 0.8f32),
+        .Normal => sound(ev, "minecraft:entity.player.levelup", 1.0f32),
+        .Great => {
+            sound(ev, "minecraft:ui.toast.challenge_complete", 1.0f32)
+            particles(ev, "minecraft:totem_of_undying", 1.0f64, 1.0f64, 0.2f32, 50u32)
+        },
+    }
+    // The block_drops game rule stops the items, not the rest.
+    let drops: bool = marrow.WorldRead.game_rule_bool(ev.dim, h("minecraft:block_drops")) ?? true
+    if drops {
+        for i in 0u64..o.drops.len() {
+            pop(ev, mut r, stack_of(o.drops[i].item, o.drops[i].count, 0u32))
+        }
+        for _ in 0u32..o.books {
+            // Upstream drops books without any enchantment.
+            let book: marrow.StackHandle = marrow.WorldWrite.enchant_item_random(ev.dim, stack_of(h("minecraft:book"), 1u32, 0u32),
+                BOOK_LEVEL, h("minecraft:in_enchanting_table"), 0u64)
+            pop(ev, mut r, if marrow.stack_handle_is_empty(book) { stack_of(h("minecraft:enchanted_book"), 1u32, 0u32) } else { book })
+        }
+    }
+    match o.extra {
+        .None => {},
+        .Explosion => {
+            let c: marrow.Vec3d = at(ev, 0.5f64)
+            let _: bool = marrow.WorldWrite.explode(ev.dim, c.x, c.y, c.z, EXPLOSION_POWER, marrow.EXPLODE_BLOCKS, ai.ENTITY_NULL)
+        },
+        .FallingDiamond => falling(ev, "minecraft:diamond_block", "minecraft:enchant"),
+        .FallingGold => falling(ev, "minecraft:gold_block", "minecraft:happy_villager"),
+        .FallingEmerald => falling(ev, "minecraft:emerald_block", "minecraft:composter"),
+        .FallingIron => falling(ev, "minecraft:iron_block", "minecraft:crit"),
+        .Shower => shower(ev, mut r),
+        .Clock => {
+            if drops {
+                let meta: u32 = marrow.WorldWrite.component_intern_snbt(0u32, marrow.SNBT_ITEM_COMPONENTS,
+                    "{\"minecraft:custom_name\":\"Lucky Clock\"}")
+                pop(ev, mut r, stack_of(h("minecraft:clock"), 1u32, if meta == 0xFFFF_FFFFu32 { 0u32 } else { meta }))
+            }
+        },
+    }
+}
+
+/// A lucky block is gone. As upstream, only a player's break does something.
+pub fn on_block_break_committed(ev: marrow.BlockBreakCommittedEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if ev.block_hash != h(LUCKY) || (ev.flags & marrow.BLOCK_BREAK_COMMITTED_FLAG_PLAYER) == 0u32 { return }
+    let spot: u64 = (ev.x.to_i64() + 40_000_000i64).to_u64().wrapping_mul(0x9E37_79B1u64)
+        ^ (ev.z.to_i64() + 40_000_000i64).to_u64().wrapping_mul(0x85EB_CA77u64) ^ (ev.y.to_i64() + 40_000i64).to_u64()
+    let r: Rng = Rng { state: marrow.Core.rng_seed() ^ spot ^ marrow.Core.monotonic_ns() }
+    let o: Outcome = roll(mut r)
+    apply(ev, o, mut r)
+}

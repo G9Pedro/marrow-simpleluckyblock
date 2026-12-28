@@ -1,0 +1,173 @@
+namespace simpleluckyblock
+
+priv const ME: u32 = 7u32
+priv const LUCKY_STATE: u32 = 1u32
+
+priv fn named(name: str) -> u64 { content.id_hash_full(name) }
+
+priv fn world() -> std.sync.Shared<std.sync.Mutex<marrow.SimState>> {
+    let s = marrow.sim_new()
+    let none: [f32; 0] = []
+    marrow.sim_register_block_state(s, 0u32, "minecraft:air", false, 0u32, 0.0f32, none)
+    marrow.sim_register_block_state(s, LUCKY_STATE, "simple_lucky_block:lucky_block", true, 0u32, 0.2f32, none)
+    marrow.sim_register_block_state(s, 2u32, "minecraft:bedrock", true, 0u32, -1.0f32, none)
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    s
+}
+
+priv fn broken(player: u32, flags: u32) -> marrow.BlockBreakCommittedEvent {
+    marrow.BlockBreakCommittedEvent {
+        dim: 0i32, x: 0i32, y: 64i32, z: 0i32, player_id: player, state_id: LUCKY_STATE, block_hash: named(LUCKY),
+        held_item_hash: 0u64, held_meta_id: 0u32, flags: flags
+    }
+}
+
+priv fn play(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, o: Outcome) {
+    let r: Rng = Rng { state: 5u64 }
+    provide { marrow.SimHost(s) } { apply(broken(0u32, 0u32), o, mut r) }
+}
+
+priv fn count(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, item: str) -> i64 {
+    let total: i64 = 0i64
+    let drops = marrow.sim_dropped_items_ex(s)
+    for i in 0u64..drops.len() {
+        if drops[i].stack.key.bits == named(item) { total += drops[i].stack.amount }
+    }
+    total
+}
+
+test "luck is bad for 20 rolls in 100, normal for 65 and great for 15" {
+    let n_bad: u32 = 0u32
+    let n_normal: u32 = 0u32
+    let n_great: u32 = 0u32
+    for chance in 0u32..100u32 {
+        match luck_of(chance) {
+            .Bad => n_bad += 1u32,
+            .Normal => n_normal += 1u32,
+            .Great => n_great += 1u32,
+        }
+    }
+    assert n_bad == 20u32 && n_normal == 65u32 && n_great == 15u32
+}
+
+test "every outcome does something, stays bounded and needs no player" {
+    let lucks: [Luck; 3] = [.Bad, .Normal, .Great]
+    let picks: [u32; 3] = [BAD_PICKS, NORMAL_PICKS, GREAT_PICKS]
+    assert picks[0u64] == 5u32 && picks[1u64] == 25u32 && picks[2u64] == 13u32
+    for k in 0u64..3u64 {
+        for pick in 0u32..picks[k] {
+            for seed in 0u64..20u64 {
+                let r: Rng = Rng { state: seed }
+                let o: Outcome = outcome(lucks[k], pick, mut r)
+                assert o.drops.len() > 0u64 || o.extra != .None
+                assert o.drops.len() <= 24u64 && o.books <= 4u32
+                for i in 0u64..o.drops.len() {
+                    assert o.drops[i].count >= 1u32 && o.drops[i].count <= 29u32
+                }
+            }
+            let s = world()
+            let r: Rng = Rng { state: 1u64 }
+            play(s, outcome(lucks[k], pick, mut r))
+            let happened: u64 = marrow.sim_dropped_items_ex(s).len() + marrow.sim_explosions(s).len()
+                + marrow.sim_spawned_xp_orbs(s).len() + marrow.sim_spawned_particles(s).len()
+            assert happened > 0u64
+            marrow.sim_close(move s)
+        }
+    }
+}
+
+test "counts stay in upstream ranges" {
+    let low: u32 = 99u32
+    let high: u32 = 0u32
+    for seed in 0u64..300u64 {
+        let r: Rng = Rng { state: seed }
+        let o: Outcome = outcome(.Bad, 0u32, mut r)
+        low = std.num.min(low, o.drops[0u64].count)
+        high = std.num.max(high, o.drops[0u64].count)
+    }
+    assert low == 1u32 && high == 5u32
+}
+
+test "the bad explosion has power 2.5 at the block" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    let r: Rng = Rng { state: 1u64 }
+    play(s, outcome(.Bad, 1u32, mut r))
+    let blasts = marrow.sim_explosions(s)
+    assert blasts.len() == 1u64 && blasts[0u64].y == 64.5f64
+    assert marrow.sim_dropped_items_ex(s).len() == 0u64
+}
+
+test "the experience shower gives twenty orbs of 5 to 14 points" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    let r: Rng = Rng { state: 1u64 }
+    play(s, outcome(.Great, 12u32, mut r))
+    let orbs = marrow.sim_spawned_xp_orbs(s)
+    assert orbs.len() == 20u64
+    for i in 0u64..orbs.len() {
+        assert orbs[i].amount >= 5i32 && orbs[i].amount <= 14i32
+    }
+    let bottles: i64 = count(s, "minecraft:experience_bottle")
+    assert bottles >= 10i64 && bottles <= 24i64
+}
+
+test "enchanted books drop one by one, each enchanted" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    // The simulator has no enchantments of its own: say what enchanting a book gives.
+    let _: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+        let enchanted: marrow.StackHandle = marrow.StackHandle {
+            key: resource.key_from_bits(named("minecraft:enchanted_book")), amount: 1i64, aux_val: 5u64
+        }
+        let _ = st.world_ops.industry.enchant_results.insert(named("minecraft:book"), enchanted)
+        true
+    })
+    let r: Rng = Rng { state: 1u64 }
+    let o: Outcome = outcome(.Great, 0u32, mut r)
+    let books: u32 = o.books
+    assert books >= 2u32 && books <= 4u32
+    play(s, o)
+    let drops = marrow.sim_dropped_items_ex(s)
+    let found: u32 = 0u32
+    for i in 0u64..drops.len() {
+        if drops[i].stack.key.bits == named("minecraft:enchanted_book") {
+            assert drops[i].stack.amount == 1i64 && drops[i].stack.aux_val != 0u64
+            found += 1u32
+        }
+    }
+    assert found == books
+}
+
+test "a falling block never takes the place of a block above" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        assert fall_from(0i32, 0i32, 64i32, 0i32) == 3i32
+        marrow.WorldWrite.set_block(0i32, 0i32, 67i32, 0i32, 2u32)
+        assert fall_from(0i32, 0i32, 64i32, 0i32) == 2i32
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 0i32, 2u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 66i32, 0i32, 2u32)
+        assert fall_from(0i32, 0i32, 64i32, 0i32) == 0i32
+    }
+}
+
+test "only a player breaking a lucky block sets it off" {
+    let s = world()
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        for _ in 0u32..30u32 { on_block_break_committed(broken(0u32, 0u32)) }
+        let other: marrow.BlockBreakCommittedEvent = broken(ME, marrow.BLOCK_BREAK_COMMITTED_FLAG_PLAYER)
+        other.block_hash = named("minecraft:dirt")
+        on_block_break_committed(other)
+    }
+    assert marrow.sim_dropped_items_ex(s).len() == 0u64 && marrow.sim_spawned_particles(s).len() == 0u64
+    provide { marrow.SimHost(s) } {
+        for _ in 0u32..30u32 { on_block_break_committed(broken(ME, marrow.BLOCK_BREAK_COMMITTED_FLAG_PLAYER)) }
+    }
+    assert marrow.sim_dropped_items_ex(s).len() > 0u64
+}
+
+test "a falling block names its block as Minecraft reads it" {
+    assert falling_data("minecraft:anvil") == "{BlockState:{id:\"minecraft:anvil\"},Time:1}"
+}

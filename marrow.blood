@@ -1,0 +1,21 @@
+// Unofficial Marrow port of Simple Lucky Block (MIT).
+// Not made by, endorsed by, or affiliated with the upstream author.
+Mod {
+    id: "simpleluckyblock"
+    name: "Simple Lucky Block (Unofficial Marrow Port)"
+    version: "0.0.1"
+    description: "A block that gives a reward or a punishment when you break it. Unofficial Marrow port of Simple Lucky Block."
+    side: .Both
+    sdk: "^0.3.18"
+    mc: ["26.4.1"]
+    license: "MIT"
+    authors: ["G9Pedro", "af-an (upstream)"]
+    repo: "https://github.com/G9Pedro/marrow-simpleluckyblock"
+    homepage: "https://github.com/G9Pedro/marrow-simpleluckyblock"
+    issues: "https://github.com/G9Pedro/marrow-simpleluckyblock/issues"
+    icon: "assets/simple_lucky_block/icon.png"
+    namespaces: ["simple_lucky_block"]
+    caps: [.WorldRead, .WorldWrite]
+    hooks: [.BlockBreakCommitted]
+    deps: []
+}

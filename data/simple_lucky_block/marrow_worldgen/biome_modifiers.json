@@ -1,0 +1,13 @@
+{
+  "add_features": [
+    {
+      "biomes": [
+        "#simple_lucky_block:has_lucky_block"
+      ],
+      "step": "surface_structures",
+      "features": [
+        "simple_lucky_block:lucky_block_placed"
+      ]
+    }
+  ]
+}
